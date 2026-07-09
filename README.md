@@ -12,6 +12,47 @@ does not implement.
 This server is **read-only / on-demand**: it answers questions about your portfolio when asked.
 It does not run alerts, bots, or schedulers.
 
+## What it is useful for
+
+This MCP server is useful when you want an LLM agent to help you inspect your Pricempire
+portfolio without manually clicking around the UI or exporting data.
+
+Typical use cases:
+
+- check your total portfolio value, invested amount, unrealized P/L, and ROI
+- see your most valuable items and how concentrated your portfolio is
+- break down value by category such as skins, containers, agents, gloves, and charms
+- compare item prices across marketplaces
+- inspect historical price data for a specific item or marketplace source
+- build portfolio summaries or visualizations in a separate skill layer
+
+## How to start using it
+
+The normal flow is:
+
+1. Build this repository and configure your Pricempire API key.
+2. Register the server in your MCP client.
+3. Ask your agent questions about your portfolio.
+
+Examples of the kinds of prompts this enables:
+
+- "What's my portfolio worth right now?"
+- "Show me my top 10 most valuable items."
+- "How much of my portfolio is in cases versus skins?"
+- "Which items have the biggest unrealized losses?"
+- "Visualize my portfolio by category."
+
+## Visualization skills
+
+If you want a higher-level presentation layer on top of this MCP server, see
+[`pricempire-mcp-cs-tools`](https://github.com/nt4f04uNd/pricempire-mcp-cs-tools).
+
+That repository contains CS2-specific skills, prompts, and example visualizations built on top of
+the tools exposed here. The intended split is:
+
+- `pricempire-mcp`: data access and portfolio analysis tools
+- `pricempire-mcp-cs-tools`: visualization-oriented skill layer
+
 ## Prerequisites
 
 - Node.js 18 or newer
@@ -77,6 +118,16 @@ Add an entry pointing at the built `dist/index.js`. Example `mcp.json`-style con
 Adjust the path and the exact config file/format for your MCP client (e.g. Copilot CLI, Claude
 Desktop, etc.).
 
+## Quick start checklist
+
+1. Copy `.env.example` to `.env`.
+2. Set `PRICEMPIRE_API_KEY`.
+3. Run `npm install`.
+4. Run `npm run build`.
+5. Register `dist/index.js` in your MCP client.
+6. Restart or reload the MCP client if needed.
+7. Ask a portfolio question such as "Analyze my portfolio."
+
 ## Available tools
 
 | Tool                    | Description |
@@ -104,6 +155,9 @@ LLM agent can use to combine these tools when answering common portfolio questio
   `package.json` (`"@pricempire/api": "github:nt4f04uNd/pricempire#main"`). The published npm
   package does not implement these endpoints — see that fork's README for details on what was
   added.
+- This is currently built on a fork because upstream `@pricempire/api` does not yet expose the
+  Trader Portfolio API. Upstream tracking issue:
+  [pricempire/pricempire#3](https://github.com/pricempire/pricempire/issues/3).
 - `get_item_prices` and `get_price_history` use the market-wide v3/v4 endpoints from the
   original package and require separate plan access from the Trader tier; if your key doesn't
   have that access, these tools return a structured `auth`/`forbidden` error rather than crashing.
