@@ -1,0 +1,41 @@
+{
+  "name": "pricempire-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for querying Pricempire CS2 skin portfolio data (value, breakdowns, prices, history) via the official @pricempire/api client.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "pricempire-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "pricempire",
+    "cs2",
+    "csgo",
+    "portfolio"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@pricempire/api": "github:nt4f04uNd/pricempire#main",
+    "dotenv": "^16.4.5",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.9",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
