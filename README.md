@@ -31,6 +31,24 @@ Typical use cases:
 - access trader insights, trends, and raw v3/v4 endpoints
 - build portfolio summaries or visualizations in a separate skill layer
 
+## Trader transaction notes
+
+The live Pricempire Trader API has two quirks that matter for transaction writes:
+
+- `asset_id` alone is not reliable for item-specific transactions. For accurate imports, prefer
+  passing `asset_item_id` as well.
+- transaction prices are effectively expected in **cents**, not floating-point USD values. For
+  example, `0.70 USD` should be sent as `70`.
+
+Because of that, `trader_add_transaction` in this MCP server behaves defensively:
+
+- if you provide `asset_item_id`, it creates the transaction and immediately rebinds it to the
+  concrete item with a follow-up update
+- if you omit `asset_item_id` and provide a single `market_hash_name`, it returns a ready-to-open
+  `pricempire.com/api-data/...` lookup URL
+- if you omit `asset_item_id` and provide multiple `market_hash_names`, it returns a one-shot
+  browser-console script that resolves all required IDs in one run
+
 ## How to start using it
 
 The normal flow is:
@@ -146,6 +164,16 @@ Every tool catches API errors (invalid/missing key, rate limiting, plan restrict
 errors) and returns a structured error object (`{ error: true, kind, message, detail }`) instead
 of throwing, so a calling agent can explain the problem in plain language.
 
+### `trader_add_transaction` expectations
+
+For reliable use of `trader_add_transaction`, pass:
+
+- `price` in cents, for example `70` for `0.70 USD`
+- `asset_item_id` whenever you already know the exact item variant
+
+If `asset_item_id` is missing, the tool returns a structured helper payload instead of silently
+creating a likely mis-bound transaction.
+
 ## Companion Copilot skill
 
 See [`skills/pricempire-portfolio/SKILL.md`](skills/pricempire-portfolio/SKILL.md) for guidance an
@@ -156,7 +184,7 @@ LLM agent can use to combine these tools when answering common portfolio questio
 - Portfolio tools (`get_portfolio_value`, `list_portfolio_items`, `analyze_portfolio`) use the
   Pricempire **Trader API** (`/v4/trader/portfolios*`), via the
   [`nt4f04uNd/pricempire`](https://github.com/nt4f04uNd/pricempire) fork depended on in
-  `package.json` (`"@pricempire/api": "github:nt4f04uNd/pricempire#main"`). The published npm
+  `package.json` (`"@pricempire/api": "github:nt4f04uNd/pricempire#codex/trader-portfolio-api"`). The published npm
   package does not implement these endpoints — see that fork's README for details on what was
   added.
 - The MCP server also exposes raw-parity tools for the installed fork's `v3`, `v4`, and

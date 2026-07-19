@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { PricempireClient } from '@pricempire/api';
+import { PricempireClient, TRADER_PROVIDER_KEYS } from '@pricempire/api';
+import type { TraderProviderKey } from '@pricempire/api';
 
 // Load .env from the project root (next to package.json), regardless of the process's
 // current working directory. This matters because MCP clients often spawn `node dist/index.js`
@@ -27,12 +28,17 @@ export const pricempireClient = new PricempireClient({ apiKey });
 
 /** Default currency for tools that don't receive one explicitly. */
 export const defaultCurrency = process.env.DEFAULT_CURRENCY || 'USD';
+const providerKeySet = new Set<string>(TRADER_PROVIDER_KEYS);
+
+function isTraderProviderKey(value: string): value is TraderProviderKey {
+    return providerKeySet.has(value);
+}
 
 /** Default marketplace sources for tools that don't receive them explicitly. */
 export const defaultSources = (process.env.DEFAULT_SOURCES || 'buff163,steam')
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(isTraderProviderKey);
 
 /** Optional default Steam ID, used when a tool call omits `steamId`. */
 export const defaultSteamId = process.env.STEAM_ID || undefined;

@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { pricempireClient, defaultCurrency, defaultSources } from './client.js';
 import { toToolError } from './errors.js';
-import type { ItemPriceResponse, TraderPortfolioSummary, TraderPortfolioItem } from '@pricempire/api';
+import { TRADER_PROVIDER_KEYS } from '@pricempire/api';
+import type { ItemPriceResponse, TraderPortfolioSummary, TraderPortfolioItem, TraderProviderKey } from '@pricempire/api';
 
 /** The Trader API returns monetary values in cents — divide by 100 to get the real amount. */
 function cents(v: number | null | undefined): number | null {
@@ -19,13 +20,94 @@ function errorResult(err: unknown) {
     return { ...json(toolError), isError: true };
 }
 
+function assetItemIdPromptResult(marketHashNames?: string[]) {
+    const names = (marketHashNames ?? []).map((name) => name.trim()).filter(Boolean);
+    const lookupUrl =
+        names.length === 1
+            ? `https://pricempire.com/api-data/v1/cs2skins/filter?search=${encodeURIComponent(names[0])}&page=1&limit=24&sort=price-desc&grouped=true&app=cs2`
+            : null;
+    const scriptQueriesLiteral =
+        names.length > 0
+            ? JSON.stringify(names, null, 2)
+            : JSON.stringify(['PASTE EXACT MARKET_HASH_NAME HERE'], null, 2);
+
+    return {
+        ...json({
+            error: true,
+            kind: 'missing_asset_item_id',
+            message:
+                'This operation needs a concrete asset_item_id because the live Pricempire Trader API can mis-bind transactions created with only asset_id.',
+            how_to_resolve:
+                names.length <= 1
+                    ? 'Open the lookup URL below in your normal browser where pricempire.com already works, then paste the full JSON response back here.'
+                    : 'Open pricempire.com in your normal browser, run the batch console script below once, and paste the JSON output back here.',
+            lookup_url: lookupUrl,
+            browser_console_script:
+                names.length > 1
+                    ? [
+                          '(async () => {',
+                          `  const queries = ${scriptQueriesLiteral};`,
+                          '  const out = [];',
+                          '',
+                          '  for (const query of queries) {',
+                          '    const url =',
+                          '      `https://pricempire.com/api-data/v1/cs2skins/filter?search=${encodeURIComponent(query)}` +',
+                          "      '&page=1&limit=24&sort=price-desc&grouped=true&app=cs2';",
+                          '',
+                          '    const res = await fetch(url, {',
+                          "      headers: { accept: '*/*', 'x-foo': 'undefined' },",
+                          "      credentials: 'include',",
+                          '    });',
+                          '',
+                          '    const json = await res.json();',
+                          '',
+                          '    for (const group of json.data ?? []) {',
+                          '      for (const item of group.items ?? []) {',
+                          '        if (item.market_hash_name === query) {',
+                          '          out.push({',
+                          '            query,',
+                          '            asset_id: group.asset_id,',
+                          '            asset_item_id: item.asset_item_id,',
+                          '            market_hash_name: item.market_hash_name,',
+                          '          });',
+                          '        }',
+                          '      }',
+                          '    }',
+                          '  }',
+                          '',
+                          '  console.log(JSON.stringify(out, null, 2));',
+                          '})();',
+                      ].join('\n')
+                    : null,
+            note:
+                'From that JSON, the top-level group contains asset_id and the matching items[] entry contains asset_item_id. When you retry trader_add_transaction, pass transaction prices in cents (for example 0.70 USD -> 70).',
+            requested_market_hash_names: names,
+        }),
+        isError: true,
+    };
+}
+
+type TransactionCarrier = {
+    items?: Array<{
+        portfolio_transactions?: Array<{
+            id?: number;
+            type?: string;
+            quantity?: number;
+            price?: string | number;
+            purchase_date?: string;
+            created_at?: string;
+        }>;
+    }>;
+};
+
 const currencySchema = z
     .string()
     .optional()
     .describe('Currency code (e.g. "USD", "EUR"). Defaults to the server-configured DEFAULT_CURRENCY.');
 const requiredCurrencySchema = z.string().describe('Currency code (e.g. "USD", "EUR").');
+const providerKeySchema = z.enum(TRADER_PROVIDER_KEYS).describe('Marketplace provider key.');
 const sourcesSchema = z
-    .array(z.string())
+    .array(providerKeySchema)
     .optional()
     .describe(
         'Marketplace source keys to price against (e.g. "buff163", "steam", "csfloat", "skinport"). ' +
@@ -53,6 +135,48 @@ const traderSourcesSchema = z
     .array(z.enum(['buff163', 'skins']))
     .optional()
     .describe('Trader-tier price sources. Only "buff163" and "skins" are accepted.');
+
+function withDefaultSources(sources?: TraderProviderKey[]): TraderProviderKey[] {
+    return sources && sources.length > 0 ? sources : defaultSources;
+}
+
+function findCreatedTransactionId(
+    response: TransactionCarrier,
+    expected: { type: string; quantity: number; price: number; date: string },
+): number | null {
+    const candidates =
+        response.items?.flatMap((item) =>
+            (item.portfolio_transactions ?? []).map((tx) => ({
+                id: tx.id ?? null,
+                type: tx.type ?? null,
+                quantity: tx.quantity ?? null,
+                price: typeof tx.price === 'string' ? Number(tx.price) : (tx.price ?? null),
+                purchase_date: tx.purchase_date ?? null,
+                created_at: tx.created_at ?? null,
+            })),
+        ) ?? [];
+
+    const exact = candidates.filter(
+        (tx) =>
+            tx.id != null &&
+            tx.type === expected.type &&
+            tx.quantity === expected.quantity &&
+            tx.price === expected.price &&
+            tx.purchase_date === expected.date,
+    );
+    if (exact.length > 0) return exact.sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0].id;
+
+    const fallback = candidates.filter(
+        (tx) =>
+            tx.id != null &&
+            tx.type === expected.type &&
+            tx.quantity === expected.quantity &&
+            tx.price === expected.price,
+    );
+    if (fallback.length > 0) return fallback.sort((a, b) => (b.id ?? 0) - (a.id ?? 0))[0].id;
+
+    return null;
+}
 
 /**
  * Resolve which portfolio(s) a tool call should operate on: matches `portfolioFilter`
@@ -298,7 +422,7 @@ export function registerTools(server: McpServer): void {
                 return json(
                     await pricempireClient.v4.getPrices({
                         currency: currency ?? defaultCurrency,
-                        sources: sources ?? defaultSources,
+                        sources: withDefaultSources(sources),
                         app_id: app_id ?? 730,
                         avg: avg ?? false,
                         inflation_threshold: inflation_threshold ?? 30,
@@ -385,11 +509,12 @@ export function registerTools(server: McpServer): void {
             inputSchema: {
                 name: z.string().min(1).max(100).describe('Portfolio name.'),
                 description: z.string().max(500).optional().describe('Optional portfolio description.'),
+                provider_key: providerKeySchema.describe('Portfolio price provider key required by the live Trader API.'),
             },
         },
-        async ({ name, description }) => {
+        async ({ name, description, provider_key }) => {
             try {
-                return json(await pricempireClient.v4.trader.createPortfolio({ name, description }));
+                return json(await pricempireClient.v4.trader.createPortfolio({ name, description, provider_key }));
             } catch (err) {
                 return errorResult(err);
             }
@@ -492,19 +617,73 @@ export function registerTools(server: McpServer): void {
         'trader_add_transaction',
         {
             title: 'Trader add transaction',
-            description: 'Raw JS-client parity for `v4.trader.addTransaction()`: add a buy or sell transaction to a portfolio.',
+            description:
+                'Add a buy or sell transaction to a portfolio. Because the live Trader API can mis-bind ' +
+                'transactions created with only `asset_id`, this tool expects `asset_item_id` for reliable ' +
+                'results and will return either a lookup URL (single item) or a batch browser-console script ' +
+                '(multiple items) when it is missing. Note: the live API expects transaction prices in cents, ' +
+                'so 0.70 USD must be sent as 70.',
             inputSchema: {
                 slug: portfolioSlugSchema,
                 asset_id: z.number().int().positive().describe('Asset ID, not market_hash_name.'),
+                market_hash_name: z
+                    .string()
+                    .optional()
+                    .describe('Optional exact market_hash_name used to prefill the asset_item_id lookup helper if needed.'),
+                market_hash_names: z
+                    .array(z.string())
+                    .optional()
+                    .describe('Optional batch of exact market_hash_name values used to generate a one-shot asset_item_id lookup script when missing.'),
+                asset_item_id: z
+                    .number()
+                    .int()
+                    .positive()
+                    .optional()
+                    .describe('Optional concrete asset item ID. If provided, MCP will rebind the created transaction to this item.'),
                 type: traderTransactionTypeSchema,
                 quantity: z.number().int().min(1).max(10000).describe('Item quantity.'),
-                price: z.number().min(0).max(1000000).describe('Price per item in USD.'),
+                price: z.number().min(0).max(1000000).describe('Price per item in cents, e.g. 0.70 USD -> 70.'),
                 date: z.string().describe('ISO 8601 transaction timestamp.'),
             },
         },
-        async ({ slug, asset_id, type, quantity, price, date }) => {
+        async ({ slug, asset_id, market_hash_name, market_hash_names, asset_item_id, type, quantity, price, date }) => {
             try {
-                return json(await pricempireClient.v4.trader.addTransaction(slug, { asset_id, type, quantity, price, date }));
+                if (!asset_item_id) {
+                    const requestedNames = market_hash_names?.length ? market_hash_names : market_hash_name ? [market_hash_name] : undefined;
+                    return assetItemIdPromptResult(requestedNames);
+                }
+
+                const created = await pricempireClient.v4.trader.addTransaction(slug, { asset_id, type, quantity, price, date });
+
+                const transactionId = findCreatedTransactionId(created as TransactionCarrier, { type, quantity, price, date });
+                if (!transactionId) {
+                    return {
+                        ...json({
+                            created,
+                            autoRebind: {
+                                attempted: true,
+                                success: false,
+                                reason: 'Could not identify the created transaction id from the API response.',
+                                asset_item_id,
+                            },
+                            next_step:
+                                'If you need to retry, re-run trader_add_transaction with both asset_id and asset_item_id.',
+                        }),
+                        isError: true,
+                    };
+                }
+
+                const updated = await pricempireClient.v4.trader.updateTransaction(slug, transactionId, { asset_item_id });
+                return json({
+                    created,
+                    autoRebind: {
+                        attempted: true,
+                        success: true,
+                        transactionId,
+                        asset_item_id,
+                    },
+                    updated,
+                });
             } catch (err) {
                 return errorResult(err);
             }
@@ -519,16 +698,18 @@ export function registerTools(server: McpServer): void {
             inputSchema: {
                 slug: portfolioSlugSchema,
                 transactionId: transactionIdSchema,
+                asset_item_id: z.number().int().positive().optional().describe('Concrete asset item ID to assign to the transaction.'),
                 type: traderTransactionTypeSchema.optional(),
                 quantity: z.number().int().min(1).max(10000).optional().describe('Updated item quantity.'),
-                price: z.number().min(0).max(1000000).optional().describe('Updated price per item in USD.'),
+                price: z.number().min(0).max(1000000).optional().describe('Updated price per item in cents, e.g. 0.70 USD -> 70.'),
                 date: z.string().optional().describe('Updated ISO 8601 transaction timestamp.'),
             },
         },
-        async ({ slug, transactionId, type, quantity, price, date }) => {
+        async ({ slug, transactionId, asset_item_id, type, quantity, price, date }) => {
             try {
                 return json(
                     await pricempireClient.v4.trader.updateTransaction(slug, transactionId, {
+                        asset_item_id,
                         type,
                         quantity,
                         price,
@@ -586,7 +767,7 @@ export function registerTools(server: McpServer): void {
                 type: traderPriceAlertTypeSchema,
                 target_price: z.number().optional().describe('Target price in USD for below/above alerts.'),
                 percentage_change: z.number().optional().describe('Percentage change threshold for change alerts.'),
-                provider_key: z.string().describe('Marketplace provider key.'),
+                provider_key: providerKeySchema,
                 notification_method: traderNotificationMethodSchema,
                 notes: z.string().optional().describe('Optional notes.'),
             },
@@ -892,7 +1073,7 @@ export function registerTools(server: McpServer): void {
         },
         async ({ market_hash_names, sources, currency }) => {
             const wanted = new Set(market_hash_names.map((n) => n.toLowerCase()));
-            const usedSources = sources && sources.length > 0 ? sources : defaultSources;
+            const usedSources = withDefaultSources(sources);
             const usedCurrency = currency ?? defaultCurrency;
 
             try {
