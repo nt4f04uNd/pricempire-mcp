@@ -9,8 +9,10 @@ Built on [`nt4f04uNd/pricempire`](https://github.com/nt4f04uNd/pricempire), a fo
 support for the real **Trader Portfolio API** (`/v4/trader/*`), which the published npm package
 does not implement.
 
-This server is **read-only / on-demand**: it answers questions about your portfolio when asked.
-It does not run alerts, bots, or schedulers.
+This server is **on-demand**: it can both inspect Pricempire data and, for the Trader API
+surface exposed by the installed JS client fork, perform write operations such as creating
+portfolios, managing transactions, and maintaining price alerts.
+It does not run alerts, bots, or schedulers by itself.
 
 ## What it is useful for
 
@@ -24,7 +26,28 @@ Typical use cases:
 - break down value by category such as skins, containers, agents, gloves, and charms
 - compare item prices across marketplaces
 - inspect historical price data for a specific item or marketplace source
+- create/update/delete trader portfolios and transactions
+- create/update/delete price alerts
+- access trader insights, trends, and raw v3/v4 endpoints
 - build portfolio summaries or visualizations in a separate skill layer
+
+## Trader transaction notes
+
+The live Pricempire Trader API has two quirks that matter for transaction writes:
+
+- `asset_id` alone is not reliable for item-specific transactions. For accurate imports, prefer
+  passing `asset_item_id` as well.
+- transaction prices are effectively expected in **cents**, not floating-point USD values. For
+  example, `0.70 USD` should be sent as `70`.
+
+Because of that, `trader_add_transaction` in this MCP server behaves defensively:
+
+- if you provide `asset_item_id`, it creates the transaction and immediately rebinds it to the
+  concrete item with a follow-up update
+- if you omit `asset_item_id` and provide a single `market_hash_name`, it returns a ready-to-open
+  `pricempire.com/api-data/...` lookup URL
+- if you omit `asset_item_id` and provide multiple `market_hash_names`, it returns a one-shot
+  browser-console script that resolves all required IDs in one run
 
 ## How to start using it
 
@@ -130,17 +153,26 @@ Desktop, etc.).
 
 ## Available tools
 
-| Tool                    | Description |
-| ----------------------- | ------------ |
-| `get_portfolio_value`   | Total value, 24h change, invested amount, profit/loss and ROI for your trader portfolio(s), per portfolio and combined. Optional `portfolio` name/slug filter. |
-| `list_portfolio_items`  | Full item list across your portfolio(s) (price, holdings, float, paint seed, stickers, category, avg buy price, unrealized P/L, ROI), sorted by value descending, with optional `limit` / `min_value` / `portfolio` filters. |
-| `get_item_prices`       | Current prices for one or more items by `market_hash_name`, across marketplaces. Prefers the v4 (paid tier) API, falls back to v3 if unavailable. |
-| `get_price_history`     | Historical price data for a marketplace source over N days. |
-| `analyze_portfolio`     | One-shot structured analysis: total value/invested/P&L/ROI, category breakdown with percentages, top N holdings, unpriced item count. Returns JSON for the calling agent to narrate. |
+| Tool family | Description |
+| ----------- | ----------- |
+| `get_portfolio_value`, `list_portfolio_items`, `get_item_prices`, `get_price_history`, `analyze_portfolio` | Opinionated high-level tools for portfolio analysis and visualization workflows. |
+| `v3_*` | Raw parity tools for the JS client's `v3` methods: all items, basic/advanced data, inventories, structured items, item IDs, and self inventory. |
+| `v4_*` | Raw parity tools for the JS client's paid-tier `v4` methods: prices, item metas, item catalog, and item images. |
+| `trader_*` | Raw parity tools for the JS client's `v4.trader` methods: portfolios, transactions, alerts, insights, trends, signals, exports, and trader-tier prices. |
 
 Every tool catches API errors (invalid/missing key, rate limiting, plan restrictions, server
 errors) and returns a structured error object (`{ error: true, kind, message, detail }`) instead
 of throwing, so a calling agent can explain the problem in plain language.
+
+### `trader_add_transaction` expectations
+
+For reliable use of `trader_add_transaction`, pass:
+
+- `price` in cents, for example `70` for `0.70 USD`
+- `asset_item_id` whenever you already know the exact item variant
+
+If `asset_item_id` is missing, the tool returns a structured helper payload instead of silently
+creating a likely mis-bound transaction.
 
 ## Companion Copilot skill
 
@@ -152,9 +184,11 @@ LLM agent can use to combine these tools when answering common portfolio questio
 - Portfolio tools (`get_portfolio_value`, `list_portfolio_items`, `analyze_portfolio`) use the
   Pricempire **Trader API** (`/v4/trader/portfolios*`), via the
   [`nt4f04uNd/pricempire`](https://github.com/nt4f04uNd/pricempire) fork depended on in
-  `package.json` (`"@pricempire/api": "github:nt4f04uNd/pricempire#main"`). The published npm
+  `package.json` (`"@pricempire/api": "github:nt4f04uNd/pricempire#codex/trader-portfolio-api"`). The published npm
   package does not implement these endpoints — see that fork's README for details on what was
   added.
+- The MCP server also exposes raw-parity tools for the installed fork's `v3`, `v4`, and
+  `v4.trader` method surface in addition to the higher-level analysis helpers documented above.
 - This is currently built on a fork because upstream `@pricempire/api` does not yet expose the
   Trader Portfolio API. Upstream tracking issue:
   [pricempire/pricempire#3](https://github.com/pricempire/pricempire/issues/3).
